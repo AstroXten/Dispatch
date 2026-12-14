@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f5f1">
+  <title>Dispatch — Job Queue</title>
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:wght@400..700&amp;display=swap">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.17.6/dist/cdn.min.js"></script>
+</head>
+<body x-data="dispatch">
+  <header class="mast"><div class="wrap bar">
+    <a class="brand" href="/" aria-label="Dispatch home"><i class="mark" aria-hidden="true"></i>Dispatch</a>
+    <span id="connection" role="status" x-text="connection" :class="{ live: connection === 'Connected' }">Connecting…</span>
+  </div></header>
+  <main class="wrap">
+    <h1>JOB QUEUE</h1>
+    <dl class="stats" aria-label="Queue statistics">
+      <template x-for="(label, status) in labels" :key="status">
+        <div :class="status"><dt x-text="label"></dt><dd x-text="stats[status] ?? '—'"></dd></div>
+      </template>
+    </dl>
+    <div class="workspace">
+      <section class="panel ledger">
+        <div class="panel-head"><h2>Jobs</h2>
+          <select id="filter" aria-label="Filter by status" x-model="filter" @change="firstPage()">
+            <option value="">All statuses</option>
+            <template x-for="(label, status) in labels" :key="status"><option :value="status" x-text="label"></option></template>
+          </select>
+        </div>
+        <p x-cloak x-show="error" x-text="error" class="error message" role="alert"></p>
+        <div class="scroll"><table>
+          <thead><tr><th>Job</th><th>Priority</th><th>Status</th><th>Attempts</th></tr></thead>
+          <tbody id="jobs">
+            <template x-for="job in jobs" :key="job.id">
+              <tr>
+                <td><button type="button" class="job-link" @click="open(job)" x-text="'#' + job.id + ' · ' + job.kind"></button>
+                  <span class="preview" x-text="job.input"></span></td>
+                <td x-text="priorities[job.priority]"></td>
+                <td><span class="status" :class="job.status" x-text="labels[job.status]"></span></td>
+                <td x-text="job.attempts + '/' + job.max_attempts"></td>
+              </tr>
+            </template>
+          </tbody>
+        </table></div>
+        <p class="empty" x-show="!jobs.length" x-text="!loaded ? 'Loading…' : (filter || before ? 'No jobs found.' : 'The queue is empty. Create your first job.')">Loading…</p>
+        <nav id="pages" aria-label="Pagination" x-cloak x-show="before || jobs.length === 50">
+          <button type="button" class="quiet" :disabled="!before" @click="pages.pop(); schedule()">← Newer</button>
+          <button type="button" class="quiet" :disabled="jobs.length < 50 || before === jobs.at(-1)?.id" @click="pages.push(jobs.at(-1).id); schedule()">Older →</button>
+        </nav>
+      </section>
+      <section class="panel composer">
+        <div class="panel-head"><h2>NEW JOB</h2></div>
+        <form @submit.prevent="create()">
+          <fieldset><legend>Handler</legend><div class="kinds">
+            <template x-for="kind in Object.keys(inputs)" :key="kind">
+              <label><input type="radio" name="kind" :value="kind" x-model="form.kind"><span x-text="kind"></span></label>
+            </template>
+          </div></fieldset>
+          <label for="input" x-text="inputs[form.kind][0]">Text</label>
+          <textarea id="input" rows="3" maxlength="8192" required x-model="form.input" :placeholder="inputs[form.kind][1]"></textarea>
+          <div class="pair">
+            <label>Priority<select x-model="form.priority">
+              <template x-for="(label, priority) in priorities" :key="priority"><option :value="priority" x-text="label"></option></template>
+            </select></label>
+            <label>Attempts<input type="number" min="1" max="10" required x-model.number="form.max_attempts"></label>
+          </div>
+          <button class="primary" type="submit" disabled :disabled="saving">CREATE JOB</button>
+          <output aria-live="polite" :class="{ error: createError }" x-text="createError || notice"></output>
+        </form>
+      </section>
+    </div>
+  </main>
+  <dialog x-ref="dialog" @close="selected = null" aria-labelledby="detail-title">
+    <template x-if="selected"><div>
+      <div class="panel-head"><h2 id="detail-title" x-text="'#' + selected.id + ' · ' + selected.kind"></h2>
+        <button class="quiet" @click="$refs.dialog.close()" aria-label="Close">✕</button></div>
+      <dl id="detail-body">
+        <dt>Status</dt><dd x-text="labels[selected.status]"></dd>
+        <dt>Priority</dt><dd x-text="priorities[selected.priority]"></dd>
+        <dt>Attempts</dt><dd x-text="selected.attempts + '/' + selected.max_attempts"></dd>
+        <dt>Created</dt><dd x-text="new Date(selected.created_at).toLocaleString('en')"></dd>
+        <dt>Input</dt><dd x-text="selected.input"></dd>
+        <template x-if="selected.status === 'queued' && selected.attempts"><div>
+          <dt>Next attempt</dt><dd x-text="new Date(selected.available_at).toLocaleString('en')"></dd>
+        </div></template>
+        <template x-if="selected.result"><div><dt>Result</dt><dd x-text="selected.result"></dd></div></template>
+        <template x-if="selected.last_error"><div><dt>Last error</dt><dd x-text="selected.last_error"></dd></div></template>
+      </dl>
+      <p id="detail-error" class="error" role="alert" x-text="detailError || error"></p>
+      <div id="actions" x-show="['queued','running','dead'].includes(selected.status)">
+        <button class="quiet" x-show="selected.status === 'dead'" :disabled="acting" @click="action('retry')">Retry job</button>
+        <button class="quiet" x-show="selected.status !== 'dead'" :disabled="acting" @click="action('cancel')">Cancel job</button>
+      </div>
+    </div></template>
+  </dialog>
+</body>
+</html>
